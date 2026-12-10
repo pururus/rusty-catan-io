@@ -303,7 +303,9 @@ fn greedy_regular_action_with_trades(
     if legal::can_buy_dev_card(context) {
         return RegularCommand::BuyDevCard;
     }
-    if let Some(trade) = best_player_trade(context, player_id, attempted_trades) {
+    if context.public.domestic_trade_enabled
+        && let Some(trade) = best_player_trade(context, player_id, attempted_trades)
+    {
         attempted_trades.push((trade.give, trade.take));
         return RegularCommand::OfferTrade(trade);
     }
@@ -993,6 +995,7 @@ mod tests {
             state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let search = Some(SearchFactory::new(

@@ -58,8 +58,11 @@ pub fn run_match(config: MatchConfig) -> Result<(), String> {
 pub fn build_initial_engine(
     config: &MatchConfig,
     player_count: usize,
-    options: RunOptions,
+    mut options: RunOptions,
 ) -> Result<catan_core::gameplay::game::engine::GameEngine, String> {
+    options.domestic_trade_enabled = config
+        .domestic_trade_enabled
+        .or(options.domestic_trade_enabled);
     build_initial_engine_from_parts(&config.initial, &config.field, player_count, options)
 }
 
@@ -86,13 +89,12 @@ pub fn build_initial_engine_from_parts(
                     "snapshot has {snapshot_players} players but config declares {player_count}"
                 ));
             }
-            Ok(
-                catan_core::gameplay::game::engine::GameEngine::from_snapshot(
-                    snapshot,
-                    loaded.board,
-                    options,
-                ),
+            catan_core::gameplay::game::engine::GameEngine::from_snapshot(
+                snapshot,
+                loaded.board,
+                options,
             )
+            .map_err(|error| format!("failed to restore snapshot {}: {error:?}", path.display()))
         }
     }
 }
@@ -168,11 +170,18 @@ mod tests {
     #[test]
     fn snapshot_initial_engine_preserves_pending_decisions() {
         let dir = unique_test_dir();
-        let mut engine = GameEngine::from_init(SetupGameState::default(), RunOptions::default());
+        let mut engine = GameEngine::from_init(
+            SetupGameState::default(),
+            RunOptions {
+                domestic_trade_enabled: Some(false),
+                ..RunOptions::default()
+            },
+        );
         engine.start().expect("engine should start");
         let mut store = SnapshotStore::new_in(dir.clone()).unwrap();
         let snapshot_dir = store.write_checkpoint(&engine).unwrap();
-        let config = MatchConfig {
+        let mut config = MatchConfig {
+            domestic_trade_enabled: None,
             players: vec![
                 BotConfig::Lazy,
                 BotConfig::Lazy,
@@ -193,6 +202,13 @@ mod tests {
 
         assert!(loaded.is_started());
         assert_eq!(loaded.pending_decisions().count(), 1);
+        assert!(!loaded.domestic_trade_enabled());
+
+        config.domestic_trade_enabled = Some(true);
+        let error = build_initial_engine(&config, config.players.len(), RunOptions::default())
+            .err()
+            .expect("an explicit override must agree with the snapshot");
+        assert!(error.contains("DomesticTradeProfileMismatch"));
 
         std::fs::remove_dir_all(dir).unwrap();
     }

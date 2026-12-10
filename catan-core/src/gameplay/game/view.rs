@@ -123,6 +123,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
 
@@ -147,6 +148,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
 
@@ -199,6 +201,7 @@ type PublicPlayerViews = SmallVec<[PublicPlayerView; PLAYER_VIEW_INLINE]>;
 
 #[derive(Debug, Clone)]
 pub struct PublicGameView<'a> {
+    pub domestic_trade_enabled: bool,
     pub board: &'a BoardLayout,
     pub board_state: &'a BoardState,
     pub bank: PublicBankView,
@@ -263,6 +266,7 @@ pub struct PlayerNotificationContext<'a> {
 }
 
 pub struct ContextFactory<'a> {
+    pub domestic_trade_enabled: bool,
     pub state: &'a TableState,
     pub index: &'a GameIndex,
     pub visibility: &'a VisibilityConfig,
@@ -369,6 +373,7 @@ impl<'a> ContextFactory<'a> {
         let query = GameQuery::new(self.state, self.index);
 
         PublicGameView {
+            domestic_trade_enabled: self.domestic_trade_enabled,
             board: &self.state.board,
             board_state: &self.state.board_state,
             bank: self.project_bank(policy),

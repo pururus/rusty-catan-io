@@ -862,6 +862,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         GameProjection::from_decision(&factory.player_decision_context(0, None))

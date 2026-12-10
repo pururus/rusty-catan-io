@@ -26,6 +26,8 @@ struct SnapshotManifest {
     state_ref: String,
     layout_hash: String,
     state_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    domestic_trade_enabled: Option<bool>,
 }
 
 pub struct LoadedCheckpoint {
@@ -84,6 +86,7 @@ impl SnapshotStore {
             state_ref: "state.json".to_owned(),
             layout_hash: stable_json_hash(&state.board.arrangement)?,
             state_hash: stable_json_hash(&engine_snapshot)?,
+            domestic_trade_enabled: engine_snapshot.domestic_trade_enabled,
         };
         write_pretty_json(&dir.join("manifest.json"), &manifest)?;
 
@@ -119,6 +122,14 @@ pub fn load_checkpoint(dir: &Path) -> io::Result<LoadedCheckpoint> {
     }
     verify_hash_value(&arrangement, &manifest.layout_hash)?;
     verify_hash_value(&snapshot, &manifest.state_hash)?;
+    if let Some(recorded) = manifest.domestic_trade_enabled
+        && recorded != snapshot.domestic_trade_enabled.unwrap_or(true)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot manifest and state disagree on domestic trade",
+        ));
+    }
 
     let board = Arc::new(BoardLayout::new(FieldBuildParam {
         n_players: snapshot.state.table().players.count(),
@@ -200,17 +211,26 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, io::Write};
 
-    use catan_core::gameplay::game::{engine::GameEngine, run::RunOptions, state::SetupGameState};
+    use catan_core::gameplay::game::{
+        engine::GameEngine, event::EventVisibility, run::RunOptions, state::SetupGameState,
+    };
 
     use super::{SnapshotStore, load_checkpoint};
+    use crate::{persistence::PersistedJournalRecord, replay::replay_to_event_seq};
 
     #[test]
     fn checkpoint_store_writes_directory_snapshot() {
         let dir = unique_test_dir();
-        let engine = GameEngine::from_init(SetupGameState::default(), RunOptions::default());
-        let mut store = SnapshotStore::new_in(dir.clone()).unwrap();
+        let mut engine = GameEngine::from_init(
+            SetupGameState::default(),
+            RunOptions {
+                domestic_trade_enabled: Some(false),
+                ..RunOptions::default()
+            },
+        );
+        let mut store = SnapshotStore::new_in(dir.join("checkpoints")).unwrap();
 
         let snapshot_dir = store.write_checkpoint(&engine).unwrap();
 
@@ -224,6 +244,7 @@ mod tests {
         assert_eq!(manifest["schema"], "rusty-catan.snapshot.v1");
         assert_eq!(manifest["layout_ref"], "layout.json");
         assert_eq!(manifest["checkpoint_seq"], 0);
+        assert_eq!(manifest["domestic_trade_enabled"], false);
         assert!(
             manifest["layout_hash"]
                 .as_str()
@@ -239,6 +260,26 @@ mod tests {
         let loaded = load_checkpoint(&snapshot_dir).unwrap();
         assert_eq!(loaded.snapshot.schema, "rusty-catan.engine-snapshot.v2");
         assert_eq!(loaded.board.n_players, 4);
+        assert_eq!(loaded.snapshot.domestic_trade_enabled, Some(false));
+
+        let events = engine.start().unwrap().events;
+        let mut journal = fs::File::create_new(dir.join("journal.jsonl")).unwrap();
+        for (index, event) in events.iter().cloned().enumerate() {
+            let record = PersistedJournalRecord {
+                schema: "rusty-catan.journal.v1".to_owned(),
+                seq: (index + 1) as u64,
+                visibility: EventVisibility::for_event(&event),
+                event,
+            };
+            serde_json::to_writer(&mut journal, &record).unwrap();
+            writeln!(journal).unwrap();
+        }
+        let replayed =
+            replay_to_event_seq(&dir, events.len() as u64, RunOptions::default()).unwrap();
+        assert_eq!(
+            serde_json::to_value(replayed.snapshot()).unwrap(),
+            serde_json::to_value(engine.snapshot()).unwrap()
+        );
 
         fs::remove_dir_all(dir).unwrap();
     }

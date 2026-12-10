@@ -30,7 +30,8 @@ pub fn replay_to_event_seq(
     let loaded = load_latest_checkpoint_at_or_before(&checkpoint_root, target_seq)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no checkpoint available"))?;
     let checkpoint_seq = loaded.checkpoint_seq;
-    let mut engine = GameEngine::from_snapshot(loaded.snapshot, loaded.board, options);
+    let mut engine = GameEngine::from_snapshot(loaded.snapshot, loaded.board, options)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, format!("{error:?}")))?;
     for record in read_journal_suffix(
         &persistence_dir.join("journal.jsonl"),
         checkpoint_seq,

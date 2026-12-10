@@ -10,6 +10,8 @@ use serde::{Deserialize, Deserializer, de};
 pub struct RemoteMatchConfig {
     pub players: Vec<SeatConfig>,
     #[serde(default)]
+    pub domestic_trade_enabled: Option<bool>,
+    #[serde(default)]
     pub observers: Vec<RemoteObserverConfig>,
     #[serde(default)]
     pub initial: InitialStateConfig,

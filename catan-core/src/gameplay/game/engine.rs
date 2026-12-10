@@ -21,7 +21,7 @@ use crate::{
             engine::{lifecycle::EngineState, reducer::EngineApplyError},
             event::{EventCause, EventTransaction, GameEvent},
             index::GameIndex,
-            run::{GameResult, RunOptions},
+            run::{GameResult, RunOptions, default_domestic_trade_enabled},
             state::{GameState, SetupGameState, TableState},
             trade::TradeSession,
         },
@@ -34,6 +34,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
     Apply(EngineApplyError),
+    DomesticTradeProfileMismatch { snapshot: bool, requested: bool },
 }
 
 impl From<EngineApplyError> for EngineError {
@@ -51,6 +52,7 @@ pub struct EngineRuntime {
     random: GameRandom,
     max_turns: Option<u64>,
     max_invalid_actions: Option<u64>,
+    domestic_trade_enabled: bool,
 }
 
 impl EngineRuntime {
@@ -59,6 +61,9 @@ impl EngineRuntime {
             random: options.random,
             max_turns: options.max_turns,
             max_invalid_actions: options.max_invalid_actions,
+            domestic_trade_enabled: options
+                .domestic_trade_enabled
+                .unwrap_or_else(default_domestic_trade_enabled),
         }
     }
 }
@@ -101,6 +106,9 @@ impl GameStateSnapshot {
 pub struct GameEngineSnapshot {
     pub schema: String,
     pub state: EngineState,
+    // Keep the legacy serialized shape for checksum verification of archived checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domestic_trade_enabled: Option<bool>,
 }
 
 impl GameEngine {
@@ -130,22 +138,39 @@ impl GameEngine {
     pub fn from_snapshot(
         snapshot: GameEngineSnapshot,
         board: Arc<BoardLayout>,
-        options: RunOptions,
-    ) -> Self {
+        mut options: RunOptions,
+    ) -> Result<Self, EngineError> {
         let _ = board;
+        let snapshot_mode = snapshot
+            .domestic_trade_enabled
+            .unwrap_or_else(default_domestic_trade_enabled);
+        if let Some(requested) = options.domestic_trade_enabled
+            && requested != snapshot_mode
+        {
+            return Err(EngineError::DomesticTradeProfileMismatch {
+                snapshot: snapshot_mode,
+                requested,
+            });
+        }
+        options.domestic_trade_enabled = Some(snapshot_mode);
         let mut core = snapshot.state;
         core.rebuild_indexes();
-        Self {
+        Ok(Self {
             core,
             runtime: EngineRuntime::new(options),
-        }
+        })
     }
 
     pub fn snapshot(&self) -> GameEngineSnapshot {
         GameEngineSnapshot {
             schema: "rusty-catan.engine-snapshot.v2".to_owned(),
             state: self.core.clone(),
+            domestic_trade_enabled: Some(self.domestic_trade_enabled()),
         }
+    }
+
+    pub fn domestic_trade_enabled(&self) -> bool {
+        self.runtime.domestic_trade_enabled
     }
 
     pub fn start(&mut self) -> Result<EventTransaction, EngineError> {
@@ -170,6 +195,7 @@ impl GameEngine {
                 let context = decider::DecisionContext {
                     max_turns: self.runtime.max_turns,
                     max_invalid_actions: self.runtime.max_invalid_actions,
+                    domestic_trade_enabled: self.domestic_trade_enabled(),
                     dice_roll: self.dice_roll_for_decider(&submit),
                     stolen_resource: self.stolen_resource_for_decider(&submit),
                 };

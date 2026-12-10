@@ -6,6 +6,8 @@ use serde::Deserialize;
 pub struct MatchConfig {
     pub players: Vec<BotConfig>,
     #[serde(default)]
+    pub domestic_trade_enabled: Option<bool>,
+    #[serde(default)]
     pub observers: Vec<ObserverConfig>,
     #[serde(default)]
     pub initial: InitialStateConfig,

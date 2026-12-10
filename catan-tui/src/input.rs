@@ -154,6 +154,17 @@ fn handle_regular_command(
     command: CliCommand,
 ) -> io::Result<CommandOutcome<RegularCommand>> {
     let model = &envelope.view;
+    if !model.public.domestic_trade_enabled
+        && matches!(
+            command,
+            CliCommand::InteractivePlayerTrade
+                | CliCommand::PlayerTradeProposal { .. }
+                | CliCommand::Regular(RegularCommand::OfferTrade(_))
+        )
+    {
+        set_invalid_use(ui, "domestic trade is disabled".to_owned())?;
+        return Ok(CommandOutcome::Handled);
+    }
     match command {
         CliCommand::Regular(action) => Ok(CommandOutcome::Accepted(action)),
         CliCommand::InteractiveBuildRoad => {

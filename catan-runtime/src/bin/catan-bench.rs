@@ -204,6 +204,7 @@ struct Summary {
     seed: u64,
     seed_stride: u64,
     max_turns: Option<u64>,
+    domestic_trade_enabled: bool,
     elapsed_secs: f64,
     result_counts: ResultCounts,
     totals: Totals,
@@ -266,7 +267,14 @@ fn run() -> Result<(), String> {
 
     let elapsed = started.elapsed();
     let json_summary = args.json_summary;
-    let summary = build_summary(args, effective_max_turns, elapsed, totals, result_counts);
+    let summary = build_summary(
+        args,
+        &config,
+        effective_max_turns,
+        elapsed,
+        totals,
+        result_counts,
+    );
     if summary.environment.bench_counters_enabled && summary.legal_counters.is_none() {
         return Err("bench counters were expected but not available".to_owned());
     }
@@ -368,6 +376,7 @@ fn run_one_game(
         RunOptions {
             max_turns: max_turns_override.or(config.limits.max_turns),
             max_invalid_actions: config.limits.max_invalid_actions,
+            domestic_trade_enabled: config.domestic_trade_enabled,
             random: GameRandom::seeded(seed),
         },
     );
@@ -437,6 +446,7 @@ fn build_initial_state(
 
 fn build_summary(
     args: Args,
+    config: &MatchConfig,
     effective_max_turns: Option<u64>,
     elapsed: Duration,
     totals: Totals,
@@ -454,6 +464,7 @@ fn build_summary(
         seed: args.seed,
         seed_stride: args.seed_stride,
         max_turns: effective_max_turns,
+        domestic_trade_enabled: config.domestic_trade_enabled.unwrap_or(true),
         elapsed_secs,
         rates: Rates {
             simulations_per_sec: rate(args.games, elapsed_secs),

@@ -392,7 +392,8 @@ fn run(input: &Value) -> Result<Value, String> {
             engine.snapshot(),
             engine.table().board.clone(),
             RunOptions::default(),
-        );
+        )
+        .map_err(|error| format!("restore snapshot: {error:?}"))?;
         if engine.index() != restored.index() {
             issues.push(fail("snapshot_index_rebuild",input["source_events"].as_u64().unwrap() as usize,json!({"live_road_owner":engine.index().longest_road_owner,"restored_road_owner":restored.index().longest_road_owner})));
         }

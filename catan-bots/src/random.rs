@@ -226,7 +226,7 @@ fn rand_regular_action_with_trades(
     rng: &mut impl Rng,
     attempted_trades: &mut SmallVec<[(ResourceSet, ResourceSet); 16]>,
 ) -> RegularCommand {
-    let categories = [
+    let mut categories = [
         RandomRegularCommandCategory::EndMove,
         RandomRegularCommandCategory::BuyDevCard,
         RandomRegularCommandCategory::BuildRoad,
@@ -235,6 +235,12 @@ fn rand_regular_action_with_trades(
         RandomRegularCommandCategory::PlayerTrade,
         RandomRegularCommandCategory::TradeWithBank,
     ];
+    let categories = if context.public.domestic_trade_enabled {
+        &categories[..]
+    } else {
+        categories.swap(5, 6);
+        &categories[..categories.len() - 1]
+    };
     let start = rng.random_range(0..categories.len());
 
     for offset in 0..categories.len() {

@@ -405,6 +405,7 @@ mod tests {
             state: engine.table(),
             index: engine.index(),
             visibility: &visibility,
+            domestic_trade_enabled: engine.domestic_trade_enabled(),
             trade_sessions: engine.trade_sessions(),
         };
         let mut observer = RunStatsObserver::new();

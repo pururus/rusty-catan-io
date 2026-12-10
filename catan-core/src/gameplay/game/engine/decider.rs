@@ -36,13 +36,27 @@ use crate::{
 };
 
 use super::lifecycle::EngineState;
+use crate::gameplay::game::run::default_domestic_trade_enabled;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct DecisionContext {
     pub max_turns: Option<u64>,
     pub max_invalid_actions: Option<u64>,
+    pub domestic_trade_enabled: bool,
     pub dice_roll: Option<DiceRoll>,
     pub stolen_resource: Option<crate::gameplay::primitives::resource::Resource>,
+}
+
+impl Default for DecisionContext {
+    fn default() -> Self {
+        Self {
+            max_turns: None,
+            max_invalid_actions: None,
+            domestic_trade_enabled: default_domestic_trade_enabled(),
+            dice_roll: None,
+            stolen_resource: None,
+        }
+    }
 }
 
 pub fn decide(lifecycle: &EngineState, input: GameInput) -> EventBatch {
@@ -146,6 +160,23 @@ fn decide_playing_submit(
             return events;
         }
     };
+
+    if !context.domestic_trade_enabled
+        && matches!(
+            command,
+            PlayerCommand::Trade(_)
+                | PlayerCommand::Regular(RegularCommand::OfferTrade(_))
+                | PlayerCommand::PostDice(PostDiceCommand::RegularCommand(
+                    RegularCommand::OfferTrade(_),
+                ))
+        )
+    {
+        return reject_submit(
+            token,
+            CommandRejectionReason::IllegalCommand("domestic trade is disabled".to_owned()),
+            false,
+        );
+    }
 
     match command_for_decision(decision.kind, command) {
         Some(DecisionCommand::InitialSettlement(_))

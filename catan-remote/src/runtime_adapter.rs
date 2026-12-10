@@ -388,6 +388,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let view = factory.player_decision_context(0, None);
@@ -441,6 +442,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let view = factory.player_decision_context(0, None);
@@ -520,6 +522,7 @@ mod tests {
             state: engine.table(),
             index: engine.index(),
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let output = GameOutput::CommandRejected {

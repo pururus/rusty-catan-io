@@ -83,6 +83,7 @@ fn run_unix_host(config: RemoteMatchConfig, socket_path: &Path) -> Result<(), St
     let options = RunOptions {
         max_turns: config.limits.max_turns,
         max_invalid_actions: config.limits.max_invalid_actions,
+        domestic_trade_enabled: config.domestic_trade_enabled,
         ..RunOptions::default()
     };
     let engine = host::build_initial_engine_from_parts(

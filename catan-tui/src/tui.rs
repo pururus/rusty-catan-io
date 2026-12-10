@@ -1347,10 +1347,16 @@ impl CliUi {
         let journal_entries = self.journal.entries().cloned().collect::<Vec<_>>();
         let active_player = self.active_player;
         let show_command_help = self.show_command_help;
+        let domestic_trade_enabled = model.is_none_or(|model| model.public.domestic_trade_enabled);
         self.terminal.draw(|frame| match view_mode {
             CliViewMode::Normal => {
-                let command_lines =
-                    command_panel_line_count(view_mode, prompt, input, show_command_help);
+                let command_lines = command_panel_line_count(
+                    view_mode,
+                    prompt,
+                    input,
+                    show_command_help,
+                    domestic_trade_enabled,
+                );
                 let layout = normal_layout_areas(frame.area(), field_size(), command_lines);
 
                 render_status(
@@ -1390,13 +1396,20 @@ impl CliUi {
                     prompt,
                     input,
                     show_command_help,
+                    domestic_trade_enabled,
                 );
             }
             CliViewMode::Snapshot => {
                 let layout = snapshot_layout_areas(
                     frame.area(),
                     field_size(),
-                    command_panel_line_count(view_mode, prompt, input, show_command_help),
+                    command_panel_line_count(
+                        view_mode,
+                        prompt,
+                        input,
+                        show_command_help,
+                        domestic_trade_enabled,
+                    ),
                 );
 
                 render_status(
@@ -1983,6 +1996,7 @@ fn render_snapshot_layout(
         command.prompt,
         command.input,
         command.show_help,
+        true,
     );
 
     let state_inner_width = layout.state.width.saturating_sub(2);
@@ -2011,6 +2025,7 @@ fn render_snapshot_waiting_layout(
         prompt,
         input,
         show_command_help,
+        true,
     );
 
     let state = Paragraph::new(vec![Line::from("waiting for game state")])
@@ -2033,6 +2048,7 @@ fn render_command(
     prompt: &str,
     input: &str,
     show_help: bool,
+    domestic_trade_enabled: bool,
 ) {
     let inner_width = usize::from(area.width.saturating_sub(2));
     let input = Paragraph::new(command_panel_lines(
@@ -2040,6 +2056,7 @@ fn render_command(
         prompt,
         input,
         show_help,
+        domestic_trade_enabled,
         inner_width,
     ))
     .wrap(Wrap { trim: false })
@@ -2052,6 +2069,7 @@ fn command_panel_lines(
     prompt: &str,
     input: &str,
     show_help: bool,
+    domestic_trade_enabled: bool,
     inner_width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -2060,7 +2078,7 @@ fn command_panel_lines(
         if input.is_empty() {
             spans.push(Span::styled(
                 fit_command_text(
-                    command_short_hints(view_mode),
+                    command_short_hints(view_mode, domestic_trade_enabled),
                     inner_width.saturating_sub(prompt.len()),
                 ),
                 Style::default().fg(Color::Gray),
@@ -2074,14 +2092,19 @@ fn command_panel_lines(
         lines.push(Line::from(spans));
     }
     if show_help {
-        lines.extend(command_help_lines(view_mode, inner_width));
+        lines.extend(command_help_lines(
+            view_mode,
+            inner_width,
+            domestic_trade_enabled,
+        ));
     }
     lines
 }
 
-fn command_short_hints(view_mode: CliViewMode) -> &'static str {
+fn command_short_hints(view_mode: CliViewMode, domestic_trade_enabled: bool) -> &'static str {
     match view_mode {
-        CliViewMode::Normal => "[r|e|bd|br|bs|bc|bt|pt|kn|yp|m|rb]",
+        CliViewMode::Normal if domestic_trade_enabled => "[r|e|bd|br|bs|bc|bt|pt|kn|yp|m|rb]",
+        CliViewMode::Normal => "[r|e|bd|br|bs|bc|bt|kn|yp|m|rb]",
         CliViewMode::Snapshot => "[s]",
     }
 }
@@ -2091,17 +2114,29 @@ fn command_panel_line_count(
     prompt: &str,
     input: &str,
     show_help: bool,
+    domestic_trade_enabled: bool,
 ) -> usize {
-    command_panel_lines(view_mode, prompt, input, show_help, usize::MAX).len()
+    command_panel_lines(
+        view_mode,
+        prompt,
+        input,
+        show_help,
+        domestic_trade_enabled,
+        usize::MAX,
+    )
+    .len()
 }
 
-fn command_help_lines(view_mode: CliViewMode, width: usize) -> Vec<Line<'static>> {
+fn command_help_lines(
+    view_mode: CliViewMode,
+    width: usize,
+    domestic_trade_enabled: bool,
+) -> Vec<Line<'static>> {
     let help = match view_mode {
         CliViewMode::Normal => [
             "roll/r, end/e, buy dev/bd",
             "build: br, bs, bc or build road|settlement|city ...",
             "bank-trade: bt or bank-trade give take G4|G3|S2",
-            "player-trade: pt or trade give take",
             "dev: kn, yp, m, rb or use knight|yop|monopoly|roadbuild ...",
             "discard: five resource counts or discard",
         ]
@@ -2109,6 +2144,11 @@ fn command_help_lines(view_mode: CliViewMode, width: usize) -> Vec<Line<'static>
         CliViewMode::Snapshot => ["s saves the latest exact state snapshot"].as_slice(),
     };
     help.iter()
+        .copied()
+        .chain(
+            (matches!(view_mode, CliViewMode::Normal) && domestic_trade_enabled)
+                .then_some("player-trade: pt or trade give take"),
+        )
         .map(|line| {
             Line::from(Span::styled(
                 fit_command_text(line, width),
@@ -2172,7 +2212,7 @@ mod tests {
 
     #[test]
     fn command_panel_shows_short_hints_when_empty() {
-        let rendered = command_panel_lines(CliViewMode::Normal, "command: ", "", false, 80)
+        let rendered = command_panel_lines(CliViewMode::Normal, "command: ", "", false, true, 80)
             .into_iter()
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
@@ -2183,8 +2223,22 @@ mod tests {
     }
 
     #[test]
+    fn command_panel_hides_domestic_trade_hints_but_keeps_bank_trades() {
+        let rendered = command_panel_lines(CliViewMode::Normal, "command: ", "", true, false, 80)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(rendered.contains("|bt|"));
+        assert!(rendered.contains("bank-trade:"));
+        assert!(!rendered.contains("|pt|"));
+        assert!(!rendered.contains("player-trade:"));
+    }
+
+    #[test]
     fn command_panel_renders_input_to_right_of_prompt() {
-        let rendered = command_panel_lines(CliViewMode::Normal, "command: ", "kn", false, 80)
+        let rendered = command_panel_lines(CliViewMode::Normal, "command: ", "kn", false, true, 80)
             .into_iter()
             .map(|line| line.to_string())
             .collect::<Vec<_>>()

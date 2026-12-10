@@ -182,6 +182,7 @@ mod tests {
             state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let output = GameOutput::event(GameEventRecord {
@@ -222,6 +223,7 @@ mod tests {
             state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
 

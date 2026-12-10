@@ -522,6 +522,7 @@ mod tests {
     fn renders_default_game_field() {
         let init = SetupGameState::default();
         let view = PublicGameProjection {
+            domestic_trade_enabled: true,
             board: BoardProjection::from_board(&init.board),
             board_state: init.board_state,
             bank: test_bank(),
@@ -577,6 +578,7 @@ mod tests {
             .next()
             .expect("default board should have initial placements");
         let view = PublicGameProjection {
+            domestic_trade_enabled: true,
             board: BoardProjection::from_board(&init.board),
             board_state: init.board_state,
             bank: test_bank(),

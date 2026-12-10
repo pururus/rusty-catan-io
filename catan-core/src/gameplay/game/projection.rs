@@ -7,6 +7,7 @@ use crate::gameplay::{
         command::{InitialPlacementCommand, RegularCommand},
         event::ObserverNotificationContext,
         legal::{self, BuildClass},
+        run::default_domestic_trade_enabled,
         state::TableState,
         trade::{TradeOfferId, TradeResponseState, TradeSessionId},
         view::{
@@ -69,6 +70,8 @@ pub struct LegalBuildOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicGameProjection {
+    #[serde(default = "default_domestic_trade_enabled")]
+    pub domestic_trade_enabled: bool,
     pub board: BoardProjection,
     pub board_state: BoardState,
     pub bank: PublicBankProjection,
@@ -252,6 +255,7 @@ pub fn game_projection_summary(model: &GameProjection) -> String {
 impl PublicGameProjection {
     fn from_public(public: &PublicGameView<'_>) -> Self {
         Self {
+            domestic_trade_enabled: public.domestic_trade_enabled,
             board: BoardProjection::from_board(public.board),
             board_state: *public.board_state,
             bank: PublicBankProjection::from_public(&public.bank),
@@ -446,6 +450,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
 
@@ -474,6 +479,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &sessions,
         };
 
@@ -521,6 +527,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let search = Some(SearchFactory::new(&state, visibility.player_policy(P0), P0));
@@ -552,6 +559,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
 

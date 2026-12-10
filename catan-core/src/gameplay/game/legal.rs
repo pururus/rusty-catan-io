@@ -1414,6 +1414,7 @@ mod tests {
             state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let search = Some(SearchFactory::new(
@@ -1453,6 +1454,7 @@ mod tests {
             state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let context = factory.player_decision_context(player_id, None);
@@ -1470,6 +1472,7 @@ mod tests {
             state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let search = Some(SearchFactory::new(
@@ -1936,6 +1939,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let search = Some(SearchFactory::new(&state, visibility.player_policy(P0), P0));
@@ -1986,6 +1990,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let context = factory.player_decision_context(P0, None);
@@ -2009,6 +2014,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let context = factory.player_decision_context(P0, None);
@@ -2157,6 +2163,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let search = Some(SearchFactory::new(&state, visibility.player_policy(P0), P0));
@@ -2189,6 +2196,7 @@ mod tests {
             state: &state,
             index: &index,
             visibility: &visibility,
+            domestic_trade_enabled: true,
             trade_sessions: &[],
         };
         let search = Some(SearchFactory::new(&state, visibility.player_policy(P0), P0));

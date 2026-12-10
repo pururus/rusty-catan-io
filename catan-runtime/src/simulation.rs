@@ -106,6 +106,7 @@ impl SimulationHost {
             state: self.engine.table(),
             index: self.engine.index(),
             visibility: &self.visibility,
+            domestic_trade_enabled: self.engine.domestic_trade_enabled(),
             trade_sessions: self.engine.trade_sessions(),
         };
         let search = Some(SearchFactory::new(self.engine.table(), policy, player_id));
@@ -130,6 +131,7 @@ impl SimulationHost {
             state: self.engine.table(),
             index: self.engine.index(),
             visibility: &self.visibility,
+            domestic_trade_enabled: self.engine.domestic_trade_enabled(),
             trade_sessions: self.engine.trade_sessions(),
         };
         for observer in observers.iter_mut() {

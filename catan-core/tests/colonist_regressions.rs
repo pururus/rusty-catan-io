@@ -8,7 +8,8 @@ fn replay(raw: &str) {
     let fixture: Value = serde_json::from_str(raw).unwrap();
     let initial: GameEngineSnapshot = serde_json::from_value(fixture["initial"].clone()).unwrap();
     let board = initial.state.table().board.clone();
-    let mut engine = GameEngine::from_snapshot(initial, board.clone(), RunOptions::default());
+    let mut engine =
+        GameEngine::from_snapshot(initial, board.clone(), RunOptions::default()).unwrap();
     for (seq, event) in fixture["events"].as_array().unwrap().iter().enumerate() {
         let event: GameEvent = serde_json::from_value(event.clone()).unwrap();
         engine
@@ -17,7 +18,8 @@ fn replay(raw: &str) {
         // Award history must survive reconstruction at every event boundary,
         // including a tie created by cutting an opponent's road.
         let restored =
-            GameEngine::from_snapshot(engine.snapshot(), board.clone(), RunOptions::default());
+            GameEngine::from_snapshot(engine.snapshot(), board.clone(), RunOptions::default())
+                .unwrap();
         assert_eq!(
             engine.index(),
             restored.index(),

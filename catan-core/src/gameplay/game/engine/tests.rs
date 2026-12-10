@@ -590,6 +590,7 @@ fn decider_roll_dice_harvest_emits_complete_facts() {
             PlayerCommand::InitCommand(crate::gameplay::game::command::InitCommand::RollDice),
         ),
         decider::DecisionContext {
+            domestic_trade_enabled: true,
             max_turns: None,
             max_invalid_actions: None,
             dice_roll: Some(dice_roll!(8)),
@@ -639,6 +640,7 @@ fn decider_roll_dice_seven_opens_discard_or_robber_decision() {
             PlayerCommand::InitCommand(InitCommand::RollDice),
         ),
         decider::DecisionContext {
+            domestic_trade_enabled: true,
             max_turns: None,
             max_invalid_actions: None,
             dice_roll: Some(dice_roll!(7)),
@@ -1324,6 +1326,223 @@ fn moving_robber_emits_stolen_resource_event() {
             })
         )
     }));
+}
+
+#[test]
+fn disabled_domestic_trade_rejects_all_command_forms_without_changing_the_match() {
+    let mut engine = GameEngine::new_with_options(
+        SetupGameState::default().finish(),
+        RunOptions {
+            domestic_trade_enabled: Some(false),
+            max_invalid_actions: Some(1),
+            ..RunOptions::default()
+        },
+    );
+    engine.test_give_resources(P0, one_brick());
+    engine.test_give_resources(P1, one_wood());
+    let offer = PlayerTrade {
+        give: one_brick(),
+        take: one_wood(),
+    };
+    let regular = engine.open_decision_for_test(P0, DecisionKind::RegularCommand);
+    let post_dice = engine.open_decision_for_test(P0, DecisionKind::PostDiceCommand);
+    let before = serde_json::to_value(engine.snapshot()).unwrap();
+
+    use crate::gameplay::game::{command::PostDiceCommand, trade::TradeOfferId};
+    for (decision, command) in [
+        (
+            regular.id,
+            PlayerCommand::Regular(RegularCommand::OfferTrade(offer)),
+        ),
+        (
+            regular.id,
+            PlayerCommand::Trade(TradeCommand::Propose { offer }),
+        ),
+        (
+            post_dice.id,
+            PlayerCommand::PostDice(PostDiceCommand::RegularCommand(RegularCommand::OfferTrade(
+                offer,
+            ))),
+        ),
+        (
+            regular.id,
+            PlayerCommand::Trade(TradeCommand::Respond(TradeResponseCommand::Reject)),
+        ),
+        (
+            regular.id,
+            PlayerCommand::Trade(TradeCommand::Commit {
+                offer_id: TradeOfferId(0),
+            }),
+        ),
+        (regular.id, PlayerCommand::Trade(TradeCommand::Cancel)),
+    ] {
+        let transaction = engine.apply(submit(P0, decision, command)).unwrap();
+        assert!(matches!(
+            transaction.events.as_slice(),
+            [GameEvent::CommandRejected {
+                reason: CommandRejectionReason::IllegalCommand(reason),
+                counts_toward_limit: false,
+                ..
+            }] if reason == "domestic trade is disabled"
+        ));
+        assert_eq!(serde_json::to_value(engine.snapshot()).unwrap(), before);
+    }
+
+    let board = engine.table().board.clone();
+    let snapshot = serde_json::from_value(before).unwrap();
+    let restored =
+        GameEngine::from_snapshot(snapshot, board.clone(), RunOptions::default()).unwrap();
+    assert!(!restored.domestic_trade_enabled());
+    let mismatch = GameEngine::from_snapshot(
+        restored.snapshot(),
+        board,
+        RunOptions {
+            domestic_trade_enabled: Some(true),
+            ..RunOptions::default()
+        },
+    );
+    assert!(matches!(
+        mismatch,
+        Err(super::EngineError::DomesticTradeProfileMismatch {
+            snapshot: false,
+            requested: true
+        })
+    ));
+}
+
+#[test]
+fn enabled_domestic_trade_resumes_an_open_offer_and_commits_it() {
+    let mut engine = GameEngine::new_with_options(
+        SetupGameState::default().finish(),
+        RunOptions {
+            domestic_trade_enabled: Some(true),
+            ..RunOptions::default()
+        },
+    );
+    engine.test_give_resources(P0, one_brick());
+    engine.test_give_resources(P1, one_wood());
+    let regular = engine.open_decision_for_test(P0, DecisionKind::RegularCommand);
+    let offer = PlayerTrade {
+        give: one_brick(),
+        take: one_wood(),
+    };
+    engine
+        .apply(submit(
+            P0,
+            regular.id,
+            PlayerCommand::Trade(TradeCommand::Propose { offer }),
+        ))
+        .unwrap();
+
+    let expected_decisions: Vec<_> = engine.pending_decisions().cloned().collect();
+    let serialized = serde_json::to_vec(&engine.snapshot()).unwrap();
+    let snapshot = serde_json::from_slice(&serialized).unwrap();
+    let mut restored = GameEngine::from_snapshot(
+        snapshot,
+        engine.table().board.clone(),
+        RunOptions::default(),
+    )
+    .unwrap();
+    assert!(restored.domestic_trade_enabled());
+    assert_eq!(
+        restored.pending_decisions().cloned().collect::<Vec<_>>(),
+        expected_decisions
+    );
+    let session = restored.trade_sessions()[0].id;
+    let offer_id = restored.test_trade_original_offer(session);
+    let peer = expected_decisions
+        .iter()
+        .find(|decision| decision.player_id == P1)
+        .unwrap();
+    let owner = expected_decisions
+        .iter()
+        .find(|decision| decision.player_id == P0)
+        .unwrap();
+    restored
+        .apply(submit(
+            P1,
+            peer.id,
+            PlayerCommand::Trade(TradeCommand::Respond(TradeResponseCommand::Accept {
+                offer_id,
+            })),
+        ))
+        .unwrap();
+    let committed = restored
+        .apply(submit(
+            P0,
+            owner.id,
+            PlayerCommand::Trade(TradeCommand::Commit { offer_id }),
+        ))
+        .unwrap();
+    assert!(
+        committed
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::TradeCompleted { .. }))
+    );
+    assert_eq!(*restored.table().players.get(P0).resources(), one_wood());
+    assert_eq!(*restored.table().players.get(P1).resources(), one_brick());
+}
+
+#[test]
+fn bank_and_port_trades_use_the_same_rates_in_both_profiles() {
+    use crate::gameplay::primitives::PortKind;
+    for domestic_trade_enabled in [true, false] {
+        for (kind, rate, port) in [
+            (BankTradeKind::BankGeneric, 4, None),
+            (BankTradeKind::PortGeneric, 3, Some(PortKind::Universal)),
+            (
+                BankTradeKind::PortSpecific,
+                2,
+                Some(PortKind::Special(Resource::Brick)),
+            ),
+        ] {
+            let mut game = SetupGameState::default().finish();
+            if let Some(port) = port {
+                let (&pos, _) = game
+                    .board
+                    .ports_intersection()
+                    .iter()
+                    .find(|(_, value)| **value == port)
+                    .unwrap();
+                game.builds.try_init_settlement(P0, pos).unwrap();
+            }
+            let mut engine = GameEngine::new_with_options(
+                game,
+                RunOptions {
+                    domestic_trade_enabled: Some(domestic_trade_enabled),
+                    ..RunOptions::default()
+                },
+            );
+            engine.test_give_resources(
+                P0,
+                ResourceSet {
+                    brick: rate,
+                    ..ResourceSet::EMPTY
+                },
+            );
+            let regular = engine.open_decision_for_test(P0, DecisionKind::RegularCommand);
+            let trade = BankTrade {
+                kind,
+                give: Resource::Brick,
+                take: Resource::Wood,
+            };
+            let result = engine
+                .apply(submit(
+                    P0,
+                    regular.id,
+                    PlayerCommand::Regular(RegularCommand::TradeWithBank(trade)),
+                ))
+                .unwrap();
+            assert!(
+                result
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, GameEvent::BankTradeCompleted { .. }))
+            );
+            assert_eq!(*engine.table().players.get(P0).resources(), one_wood());
+        }
+    }
 }
 
 #[test]
@@ -2405,7 +2624,8 @@ fn initial_road_requires_the_recorded_initial_settlement_and_survives_snapshot()
         engine.snapshot(),
         engine.table().board.clone(),
         RunOptions::default(),
-    );
+    )
+    .unwrap();
     restored
         .apply_event(&GameEvent::InitialRoadBuilt {
             player_id: P0,
@@ -2449,12 +2669,13 @@ fn split_setup_commands_replay_and_rebuild_index_at_every_boundary() {
         )));
         journal.extend(transaction.events.iter().cloned());
         let restored =
-            GameEngine::from_snapshot(engine.snapshot(), board.clone(), RunOptions::default());
+            GameEngine::from_snapshot(engine.snapshot(), board.clone(), RunOptions::default())
+                .unwrap();
         assert_eq!(engine.index(), restored.index());
         // Resume from the serialized state between the two decisions.
         let snapshot =
             serde_json::from_value(serde_json::to_value(engine.snapshot()).unwrap()).unwrap();
-        engine = GameEngine::from_snapshot(snapshot, board.clone(), RunOptions::default());
+        engine = GameEngine::from_snapshot(snapshot, board.clone(), RunOptions::default()).unwrap();
         let road_request = engine.pending_decisions().next().unwrap().clone();
         assert!(
             matches!(road_request.kind,DecisionKind::InitialRoad{settlement} if settlement==placement.settlement_pos())
@@ -2503,11 +2724,13 @@ fn split_setup_commands_replay_and_rebuild_index_at_every_boundary() {
         engine.pending_decisions().next().unwrap().kind,
         DecisionKind::InitCommand
     ));
-    let mut replay = GameEngine::from_snapshot(initial, board.clone(), RunOptions::default());
+    let mut replay =
+        GameEngine::from_snapshot(initial, board.clone(), RunOptions::default()).unwrap();
     for event in journal {
         replay.apply_event(&event).unwrap();
         let restored =
-            GameEngine::from_snapshot(replay.snapshot(), board.clone(), RunOptions::default());
+            GameEngine::from_snapshot(replay.snapshot(), board.clone(), RunOptions::default())
+                .unwrap();
         assert_eq!(replay.index(), restored.index());
     }
     assert_eq!(
@@ -2568,7 +2791,8 @@ fn road_building_uses_all_remaining_pieces_or_zero_when_none() {
             engine.snapshot(),
             engine.table().board.clone(),
             RunOptions::default(),
-        );
+        )
+        .unwrap();
         assert_eq!(engine.index(), restored.index());
     }
 }
@@ -2643,7 +2867,8 @@ fn single_yop_matches_upstream_shortage_options_and_is_replayable() {
     assert_eq!(engine.table().players.get(P0).resources().wood, 1);
     assert_eq!(engine.table().bank.resources.wood, 18);
     let mut replay =
-        GameEngine::from_snapshot(initial, engine.table().board.clone(), RunOptions::default());
+        GameEngine::from_snapshot(initial, engine.table().board.clone(), RunOptions::default())
+            .unwrap();
     for event in transaction.events {
         replay.apply_event(&event).unwrap();
     }
@@ -2655,7 +2880,8 @@ fn single_yop_matches_upstream_shortage_options_and_is_replayable() {
         engine.snapshot(),
         engine.table().board.clone(),
         RunOptions::default(),
-    );
+    )
+    .unwrap();
     assert_eq!(engine.index(), restored.index());
 }
 
