@@ -694,6 +694,30 @@ pub fn legal_roadbuild_usages_iter<'a>(
     })
 }
 
+/// Legal first placements that end Road Building immediately by winning the game.
+pub fn legal_winning_first_roads(context: &PlayerDecisionContext<'_>) -> Vec<Path> {
+    use crate::gameplay::game::{index::GameIndex, query::GameQuery};
+
+    let Some(search) = &context.search else {
+        return Vec::new();
+    };
+    let state = search.state();
+    let player = context.actor;
+    legal_k_road_extensions::<1>(&state.builds, player, state.board.paths())
+        .filter_map(|[path]| {
+            let mut candidate = state.clone();
+            candidate
+                .builds
+                .try_build(player, Build::Road(Road { path }))
+                .ok()?;
+            let index = GameIndex::rebuild_table(&candidate);
+            GameQuery::new(&candidate, &index)
+                .player_has_won(player)
+                .then_some(path)
+        })
+        .collect()
+}
+
 pub fn legal_k_road_extensions_for_context<'a, 'b, const K: usize>(
     context: &'a PlayerDecisionContext<'b>,
     player_id: PlayerId,
