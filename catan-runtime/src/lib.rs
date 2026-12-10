@@ -1,5 +1,6 @@
 pub mod catanatron;
 pub mod config;
+pub mod graph_policy;
 pub mod host;
 pub mod logging;
 pub mod persistence;

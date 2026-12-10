@@ -284,6 +284,7 @@ dependencies = [
  "chrono",
  "env_logger",
  "log",
+ "rand 0.10.1",
  "serde",
  "serde_json",
  "statrs",
