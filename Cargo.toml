@@ -6,6 +6,7 @@ members = [
     "catan-tui",
     "catan-remote",
     "catan-runtime",
+    "catan-py",
     "catan-train",
     "catan-server",
     "catan-web",

@@ -60,6 +60,11 @@ pub struct GraphSpec {
 }
 
 impl GraphSpec {
+    /// Returns the static GraphPolicy specification for the standard board.
+    pub fn base() -> Result<Self, GraphError> {
+        Self::from_topology(&Topology::base())
+    }
+
     pub(super) fn from_topology(topology: &Topology) -> Result<Self, GraphError> {
         let mut edge_nodes = Vec::with_capacity(EDGE_COUNT);
         for id in 0..EDGE_COUNT {
