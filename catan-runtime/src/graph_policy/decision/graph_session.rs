@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     catanatron::{MappingError, Topology},
-    graph_policy::session::{EpisodeOutcome, GameSession, SEAT_COUNT, SessionConfig, SessionError},
+    graph_policy::{
+        observation::{GraphObservation, GraphSpec},
+        session::{EpisodeOutcome, GameSession, SEAT_COUNT, SessionConfig, SessionError},
+    },
 };
 
 use super::{
@@ -45,12 +48,15 @@ impl DiscardDraft {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GraphFrame {
     pub key: FrameKey,
+    #[serde(skip)]
     pub kind: DecisionKind,
     pub mask: Vec<bool>,
+    #[serde(skip)]
     pub discard: Option<DiscardDraft>,
+    pub observation: GraphObservation,
 }
 
 #[derive(Debug)]
@@ -173,6 +179,10 @@ impl GraphSession {
         &self.topology
     }
 
+    pub fn spec(&self) -> Result<GraphSpec, GraphError> {
+        GraphSpec::from_topology(&self.topology)
+    }
+
     pub(crate) fn engine(&self) -> &GameEngine {
         self.native.engine()
     }
@@ -286,6 +296,22 @@ impl GraphSession {
             self.engine().dev_card_used_this_turn(),
             discard,
         )?;
+        let (turn_owner, turn_number) = self
+            .engine()
+            .lifecycle()
+            .game()
+            .map_or((request.player_id(), 0), |game| {
+                (game.turn.get_turn_index(), game.turn.get_turns_played())
+            });
+        let observation = GraphObservation::from_context(
+            &self.topology,
+            &context,
+            kind,
+            turn_owner,
+            turn_number,
+            self.engine().dev_card_used_this_turn(),
+            discard,
+        )?;
         Ok(Some(CurrentFrame {
             request: request.clone(),
             frame: GraphFrame {
@@ -297,6 +323,7 @@ impl GraphSession {
                 kind,
                 mask,
                 discard,
+                observation,
             },
         }))
     }
