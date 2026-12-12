@@ -1,4 +1,6 @@
-//! Python API for one thread-bound Rust GraphPolicy session.
+//! Python API for single-game and batched Rust GraphPolicy sessions.
+
+mod batch;
 
 use catan_core::gameplay::{
     game::run::{DEFAULT_MAX_INVALID_ACTIONS, DEFAULT_MAX_TURNS},
@@ -62,16 +64,7 @@ impl Session {
     }
 
     fn spec_json(&self) -> PyResult<String> {
-        json(&SessionSpec {
-            graph: GraphSpec::base().map_err(graph_error)?,
-            rules_version: RULES_VERSION,
-            seed_version: SEED_VERSION,
-            seat_count: SEAT_COUNT,
-            visibility: "human",
-            domestic_trade_enabled: self.config.domestic_trade_enabled,
-            max_turns: self.config.max_turns,
-            max_invalid_actions: self.config.max_invalid_actions,
-        })
+        spec_json(&self.config)
     }
 
     fn reset<'py>(&mut self, py: Python<'py>, seed: u64) -> PyResult<Bound<'py, PyDict>> {
@@ -119,6 +112,19 @@ impl Session {
         let step = current.step(key, action_id).map_err(graph_error)?;
         step_result(py, step)
     }
+}
+
+fn spec_json(config: &SessionConfig) -> PyResult<String> {
+    json(&SessionSpec {
+        graph: GraphSpec::base().map_err(graph_error)?,
+        rules_version: RULES_VERSION,
+        seed_version: SEED_VERSION,
+        seat_count: SEAT_COUNT,
+        visibility: "human",
+        domestic_trade_enabled: config.domestic_trade_enabled,
+        max_turns: config.max_turns,
+        max_invalid_actions: config.max_invalid_actions,
+    })
 }
 
 fn graph_error(error: GraphError) -> PyErr {
@@ -212,6 +218,7 @@ fn describe_action(action_id: u32) -> PyResult<String> {
 #[pymodule]
 fn catan_py(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Session>()?;
+    module.add_class::<batch::BatchEnv>()?;
     module.add_function(wrap_pyfunction!(describe_action, module)?)?;
     Ok(())
 }

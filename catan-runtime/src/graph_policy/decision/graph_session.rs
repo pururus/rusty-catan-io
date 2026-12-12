@@ -63,7 +63,7 @@ pub struct GraphFrame {
 pub struct GraphStep {
     pub acted_key: FrameKey,
     pub action_id: u32,
-    /// Ordered events visible to the acting player.
+    /// Ordered events visible to the observer, which defaults to the acting player.
     pub events: Vec<GameEvent>,
     pub native_commands: usize,
     pub rewards: [f32; SEAT_COUNT],
@@ -167,6 +167,10 @@ impl GraphSession {
         self.native.config()
     }
 
+    pub fn opponent_seed(&self, player: PlayerId) -> Option<u64> {
+        self.native.opponent_seed(player)
+    }
+
     pub fn outcome(&self) -> Option<EpisodeOutcome> {
         self.native.outcome()
     }
@@ -193,6 +197,16 @@ impl GraphSession {
     }
 
     pub fn step(&mut self, key: FrameKey, action_id: u32) -> Result<GraphStep, GraphError> {
+        self.step_for_observer(key, action_id, key.actor)
+    }
+
+    /// Advances one decision and exposes events visible to the designated seat.
+    pub fn step_for_observer(
+        &mut self,
+        key: FrameKey,
+        action_id: u32,
+        observer: PlayerId,
+    ) -> Result<GraphStep, GraphError> {
         if let Some(failure) = &self.failure {
             return Err(failure.error.clone());
         }
@@ -242,7 +256,7 @@ impl GraphSession {
             .transactions
             .into_iter()
             .flat_map(|transaction| transaction.events)
-            .filter(|event| visible_to(event, key.actor))
+            .filter(|event| visible_to(event, observer))
             .collect();
         Ok(GraphStep {
             acted_key: key,
