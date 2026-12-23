@@ -8,6 +8,7 @@ use catan_core::{
             input::{DecisionRequest, DecisionResponse, PlayerCommand},
             legal,
             output::CommandRejectionReason,
+            query::GameQuery,
             view::PlayerDecisionContext,
         },
         primitives::{player::PlayerId, resource::ResourceSet},
@@ -28,6 +29,8 @@ use super::{
     Action, ActionCodecError,
     mask::{legal_mask, native_command},
 };
+
+pub const SHAPING_VP: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameKey {
@@ -57,6 +60,43 @@ pub struct GraphFrame {
     #[serde(skip)]
     pub discard: Option<DiscardDraft>,
     pub observation: GraphObservation,
+}
+
+impl GraphFrame {
+    pub(super) fn from_context(
+        topology: &Topology,
+        key: FrameKey,
+        context: &PlayerDecisionContext<'_>,
+        kind: DecisionKind,
+        (turn_owner, turn_number): (PlayerId, u64),
+        dev_card_used: bool,
+        discard: Option<DiscardDraft>,
+    ) -> Result<Self, GraphError> {
+        let mask = legal_mask(topology, context, kind, dev_card_used, discard)?;
+        let observation = GraphObservation::from_context(
+            topology,
+            context,
+            kind,
+            turn_owner,
+            turn_number,
+            dev_card_used,
+            discard,
+        )?;
+        Ok(Self {
+            key,
+            kind,
+            mask,
+            discard,
+            observation,
+        })
+    }
+
+    pub(super) fn masked_action(&self, action_id: u32) -> Result<Action, GraphError> {
+        if !self.mask.get(action_id as usize).copied().unwrap_or(false) {
+            return Err(GraphError::MaskedAction(action_id));
+        }
+        Ok(Action::decode(action_id)?)
+    }
 }
 
 #[derive(Debug)]
@@ -200,6 +240,21 @@ impl GraphSession {
         self.step_for_observer(key, action_id, key.actor)
     }
 
+    fn potentials(&self) -> [f32; SEAT_COUNT] {
+        let engine = self.engine();
+        let query = GameQuery::new(engine.table(), engine.index());
+        let vp: [f32; SEAT_COUNT] = std::array::from_fn(|seat| {
+            let player = PlayerId::new(seat as u8);
+            f32::from(
+                query.count_build_vp(player)
+                    + query.count_dev_card_vp(player)
+                    + query.award_vp(player),
+            )
+        });
+        let total: f32 = vp.iter().sum();
+        vp.map(|own| SHAPING_VP as f32 * (own - (total - own) / (SEAT_COUNT - 1) as f32))
+    }
+
     /// Advances one decision and exposes events visible to the designated seat.
     pub fn step_for_observer(
         &mut self,
@@ -217,16 +272,8 @@ impl GraphSession {
                 current: current.frame.key,
             });
         }
-        if !current
-            .frame
-            .mask
-            .get(action_id as usize)
-            .copied()
-            .unwrap_or(false)
-        {
-            return Err(GraphError::MaskedAction(action_id));
-        }
-        let action = Action::decode(action_id)?;
+        let action = current.frame.masked_action(action_id)?;
+        let before = self.potentials();
         let mut trace = PendingTrace::default();
         let result = self.advance(action, &mut trace);
         if let Err(error) = result {
@@ -242,16 +289,18 @@ impl GraphSession {
         }
 
         let outcome = self.outcome();
-        let rewards = match outcome {
+        let terminal = match outcome {
             Some(EpisodeOutcome::Win(winner)) => std::array::from_fn(|seat| {
                 if seat == winner.index() {
                     1.0
                 } else {
-                    -1.0 / 3.0
+                    -1.0 / (SEAT_COUNT - 1) as f32
                 }
             }),
             _ => [0.0; SEAT_COUNT],
         };
+        let after = self.potentials();
+        let rewards = std::array::from_fn(|seat| terminal[seat] + (after[seat] - before[seat]));
         let events = trace
             .transactions
             .into_iter()
@@ -303,42 +352,29 @@ impl GraphSession {
             .native
             .decision_context(request.token())
             .ok_or(GraphError::Invariant("graph request is no longer current"))?;
-        let mask = legal_mask(
-            &self.topology,
-            &context,
-            kind,
-            self.engine().dev_card_used_this_turn(),
-            discard,
-        )?;
-        let (turn_owner, turn_number) = self
+        let turn = self
             .engine()
             .lifecycle()
             .game()
             .map_or((request.player_id(), 0), |game| {
                 (game.turn.get_turn_index(), game.turn.get_turns_played())
             });
-        let observation = GraphObservation::from_context(
+        let frame = GraphFrame::from_context(
             &self.topology,
+            FrameKey {
+                episode_id: self.config().episode_id,
+                decision_seq: sequence,
+                actor: request.player_id(),
+            },
             &context,
             kind,
-            turn_owner,
-            turn_number,
+            turn,
             self.engine().dev_card_used_this_turn(),
             discard,
         )?;
         Ok(Some(CurrentFrame {
             request: request.clone(),
-            frame: GraphFrame {
-                key: FrameKey {
-                    episode_id: self.config().episode_id,
-                    decision_seq: sequence,
-                    actor: request.player_id(),
-                },
-                kind,
-                mask,
-                discard,
-                observation,
-            },
+            frame,
         }))
     }
 

@@ -180,7 +180,9 @@ impl Episode {
             if let Some(transition) = transition.as_deref_mut() {
                 transition.native_commands += step.native_commands;
                 transition.events.extend(step.events);
-                transition.rewards = step.rewards;
+                for (total, reward) in transition.rewards.iter_mut().zip(step.rewards) {
+                    *total += reward;
+                }
                 transition.outcome = step.outcome;
             }
         }

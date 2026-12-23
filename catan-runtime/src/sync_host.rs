@@ -19,6 +19,8 @@ pub struct SeatFrame<'a> {
     pub output: &'a GameOutput,
     pub view: PlayerDecisionContext<'a>,
     pub dev_card_used_this_turn: bool,
+    pub turn_owner: PlayerId,
+    pub turn_number: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -29,11 +31,16 @@ pub struct SeatCommand {
 #[derive(Debug, Default)]
 pub struct SeatCommandBuffer {
     commands: Vec<SeatCommand>,
+    failure: Option<String>,
 }
 
 impl SeatCommandBuffer {
     pub fn push(&mut self, command: SeatCommand) {
         self.commands.push(command);
+    }
+
+    pub fn fail(&mut self, reason: String) {
+        self.failure = Some(reason);
     }
 
     pub fn len(&self) -> usize {
@@ -100,6 +107,7 @@ pub struct SyncGameHost {
     visibility: VisibilityConfig,
     outputs: VecDeque<GameOutput>,
     inputs: VecDeque<SeatCommand>,
+    seat_failure: Option<String>,
 }
 
 impl SyncGameHost {
@@ -114,6 +122,7 @@ impl SyncGameHost {
             visibility: VisibilityConfig::default(),
             outputs: VecDeque::new(),
             inputs: VecDeque::new(),
+            seat_failure: None,
         }
     }
 
@@ -145,6 +154,11 @@ impl SyncGameHost {
         observers: &mut [&mut dyn OutputObserver],
     ) -> Option<GameResult> {
         loop {
+            if let Some(reason) = self.seat_failure() {
+                return Some(GameResult::Interrupted {
+                    reason: reason.to_owned(),
+                });
+            }
             if let Some(input) = self.inputs.pop_front() {
                 let transaction = self
                     .engine
@@ -180,6 +194,10 @@ impl SyncGameHost {
             })
     }
 
+    pub fn seat_failure(&self) -> Option<&str> {
+        self.seat_failure.as_deref()
+    }
+
     fn deliver_output(&mut self, output: &GameOutput, observers: &mut [&mut dyn OutputObserver]) {
         let factory = ContextFactory {
             state: self.engine.table(),
@@ -200,14 +218,27 @@ impl SyncGameHost {
             let player_id = self.seats[index].player_id();
             let policy = self.visibility.player_policy(player_id);
             let search = Some(SearchFactory::new(self.engine.table(), policy, player_id));
+            let (turn_owner, turn_number) = self
+                .engine
+                .lifecycle()
+                .game()
+                .map_or((player_id, 0), |game| {
+                    (game.turn.get_turn_index(), game.turn.get_turns_played())
+                });
             let frame = SeatFrame {
                 player_id,
                 output,
                 view: factory.player_decision_context(player_id, search),
                 dev_card_used_this_turn: self.engine.dev_card_used_this_turn(),
+                turn_owner,
+                turn_number,
             };
             let mut buffer = SeatCommandBuffer::default();
             self.seats[index].on_frame(frame, &mut buffer);
+            if let Some(reason) = buffer.failure.take() {
+                self.seat_failure = Some(reason);
+                return;
+            }
             buffer.drain_into(&mut self.inputs);
         }
     }
@@ -262,6 +293,37 @@ mod tests {
         primitives::{resource::Resource, trade::PlayerTrade},
         random::GameRandom,
     };
+
+    struct FailingSeat;
+
+    impl Seat for FailingSeat {
+        fn player_id(&self) -> PlayerId {
+            PlayerId::new(0)
+        }
+
+        fn on_frame(&mut self, frame: SeatFrame<'_>, commands: &mut SeatCommandBuffer) {
+            if matches!(frame.output, GameOutput::DecisionOpened(_)) {
+                commands.fail("worker protocol error".to_owned());
+            }
+        }
+    }
+
+    #[test]
+    fn seat_failure_interrupts_with_the_original_reason() {
+        let mut host = SyncGameHost::new(
+            SetupGameState::default(),
+            vec![Box::new(FailingSeat)],
+            RunOptions::default(),
+        );
+        host.start();
+        assert_eq!(
+            host.run_to_result(),
+            GameResult::Interrupted {
+                reason: "worker protocol error".to_owned()
+            },
+        );
+        assert_eq!(host.seat_failure(), Some("worker protocol error"));
+    }
 
     const P0: PlayerId = PlayerId::new(0);
 

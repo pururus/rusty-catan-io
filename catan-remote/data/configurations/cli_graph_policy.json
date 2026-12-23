@@ -1,0 +1,20 @@
+{
+  "players": [
+    { "kind": "remote" },
+    { "kind": "graph_policy" },
+    { "kind": "graph_policy" },
+    { "kind": "graph_policy" }
+  ],
+  "graph_policy": {
+    "checkpoint": "../../../../experiments/graph_policy/mixed_ppo/run_100k_v2/checkpoint-016000-games.npz",
+    "python_path": "../../../../src",
+    "policy_seed": 0
+  },
+  "domestic_trade_enabled": false,
+  "observers": [{ "kind": "tui_snapshot" }],
+  "field": {
+    "kind": "layout_ref",
+    "path": "../../../catan-runtime/data/layouts/standard-4p.layout.json"
+  },
+  "limits": { "max_turns": 500 }
+}

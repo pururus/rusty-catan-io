@@ -8,8 +8,9 @@ use catan_core::{
             engine::GameEngine,
             event::{EventTransaction, EventVisibility, GameEvent},
             index::GameIndex,
-            input::PlayerCommand,
+            input::{DecisionRequest, DecisionResponse, PlayerCommand},
             legal,
+            output::GameOutput,
             run::RunOptions,
             state::{GameState, SetupGameState},
         },
@@ -29,7 +30,11 @@ use rand::{Rng, SeedableRng, rngs::SmallRng, seq::IteratorRandom};
 use serde_json::json;
 
 use super::*;
-use crate::graph_policy::session::{EpisodeOutcome, GameSession, SessionConfig};
+use crate::{
+    catanatron::Topology,
+    graph_policy::session::{EpisodeOutcome, GameSession, SessionConfig},
+    sync_host::SeatFrame,
+};
 
 const P0: PlayerId = PlayerId::new(0);
 const P1: PlayerId = PlayerId::new(1);
@@ -202,6 +207,55 @@ fn action_codec_is_a_bijection_with_the_pinned_ranges() {
 }
 
 #[test]
+fn initial_settlement_rewards_the_builder_and_charges_each_opponent() {
+    let mut session = GraphSession::new(SessionConfig {
+        domestic_trade_enabled: false,
+        ..SessionConfig::default()
+    })
+    .unwrap();
+    let frame = session.frame().unwrap();
+    assert_eq!(frame.key.actor, P0);
+    let id = frame.mask.iter().position(|allowed| *allowed).unwrap() as u32;
+    let step = session.step(frame.key, id).unwrap();
+    assert!(step.outcome.is_none());
+    let loss = -0.05 / 3.0;
+    for (actual, expected) in step.rewards.into_iter().zip([0.05, loss, loss, loss]) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn hidden_victory_point_shapes_reward_without_revealing_the_draw_event() {
+    let mut state = game();
+    state
+        .transfer_from_bank(catan_core::constants::costs::DEV_CARD, P0)
+        .unwrap();
+    state.bank.dev_cards = vec![DevCardKind::VictoryPoint];
+    let mut session = GraphSession::from_native(from_game(
+        state,
+        P0,
+        DecisionKind::RegularCommand,
+        GameRandom::seeded(0),
+    ))
+    .unwrap();
+    let key = session.frame().unwrap().key;
+    let step = session
+        .step_for_observer(key, action_id(Action::BuyDevCard), P1)
+        .unwrap();
+    assert!(step.outcome.is_none());
+    assert!(
+        !step
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::DevCardDrawn { .. }))
+    );
+    let loss = -0.05 / 3.0;
+    for (actual, expected) in step.rewards.into_iter().zip([0.05, loss, loss, loss]) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn fresh_masked_session_completes_setup_and_reaches_the_configured_limit() {
     let mut session = GraphSession::new(SessionConfig {
         seed: 56,
@@ -243,6 +297,138 @@ fn project_public(events: impl IntoIterator<Item = GameEvent>) -> Vec<GameEvent>
         .into_iter()
         .filter(|event| EventVisibility::for_event(event) == EventVisibility::Public)
         .collect()
+}
+
+fn respond_as_host_seat(
+    session: &GameSession,
+    adapter: &mut HostDecision,
+    request: &DecisionRequest,
+    choose: impl FnMut(&GraphFrame) -> Result<u32, String>,
+) -> Result<DecisionResponse, String> {
+    let output = GameOutput::DecisionOpened(request.clone());
+    let game = session.engine().lifecycle().game().unwrap();
+    adapter.respond(
+        &SeatFrame {
+            player_id: request.player_id(),
+            output: &output,
+            view: session.decision_context(request.token()).unwrap(),
+            dev_card_used_this_turn: session.engine().dev_card_used_this_turn(),
+            turn_owner: game.turn.get_turn_index(),
+            turn_number: game.turn.get_turns_played(),
+        },
+        request,
+        choose,
+    )
+}
+
+#[test]
+fn host_seat_drafts_one_native_discard_with_the_acting_players_view() {
+    let mut state = game();
+    let hand = ResourceSet {
+        brick: 1,
+        ore: 7,
+        ..ResourceSet::EMPTY
+    };
+    state.transfer_from_bank(hand, P2).unwrap();
+    state
+        .transfer_from_bank(Resource::Sheep.into(), P1)
+        .unwrap();
+    let random = GameRandomBuilder::from_rng(SmallRng::seed_from_u64(0))
+        .dice(FixedDice::new(dice_roll!(7)))
+        .build();
+    let mut session = from_game(state, P0, DecisionKind::InitCommand, random);
+    let roll = session.native_requests()[0]
+        .respond_init(InitCommand::RollDice)
+        .unwrap();
+    session.submit_native(roll).unwrap();
+    let request = &session.native_requests()[0];
+    assert_eq!(request.player_id(), P2);
+    let mut adapter = HostDecision::default();
+    let mut samples = 0;
+    let brick = action_id(Action::Discard(Resource::Brick));
+    let ore = action_id(Action::Discard(Resource::Ore));
+    let response = respond_as_host_seat(&session, &mut adapter, request, |frame| {
+        assert_eq!(frame.key.actor, P2);
+        assert_eq!(frame.key.decision_seq, samples);
+        assert_eq!(frame.discard.unwrap().remaining(), 4 - samples as u16);
+        assert_eq!(frame.observation.global[12], 1.0); // P0 still owns the turn.
+        assert_eq!(
+            &frame.observation.global[18..23],
+            &[0.0, 1.0, 0.0, 0.0, 7.0]
+        );
+        assert_eq!(frame.mask[brick as usize], samples == 0);
+        samples += 1;
+        Ok(if samples == 1 { brick } else { ore })
+    })
+    .unwrap();
+    assert_eq!(samples, 4);
+    assert_eq!(response.token, request.token());
+    assert!(
+        matches!(response.command, PlayerCommand::DiscardHalf(discard)
+        if discard.0.brick == 1 && discard.0.ore == 3)
+    );
+    assert!(session.submit_native(response).unwrap().rejection.is_none());
+}
+
+#[test]
+fn host_seat_rejects_masked_actions_and_reuses_the_selected_robber_victim() {
+    let (mut session, target) = robber_fixture(2);
+    let move_request = &session.native_requests()[0];
+    let mut adapter = HostDecision::default();
+    let bad = respond_as_host_seat(&session, &mut adapter, move_request, |_| Ok(ACTION_COUNT));
+    assert!(bad.unwrap_err().contains("illegal action"));
+
+    let hex = Topology::base().tile_id(target).unwrap() as u8;
+    let action = action_id(Action::Robber {
+        hex,
+        victim: Some(P2),
+    });
+    let response = respond_as_host_seat(&session, &mut adapter, move_request, |frame| {
+        assert!(frame.mask[action as usize]);
+        Ok(action)
+    })
+    .unwrap();
+    assert!(session.submit_native(response).unwrap().rejection.is_none());
+    let victim_request = &session.native_requests()[0];
+    assert_ne!(victim_request.token(), move_request.token());
+    let response = respond_as_host_seat(&session, &mut adapter, victim_request, |_| {
+        panic!("live victim request must reuse the previous inference")
+    })
+    .unwrap();
+    assert_eq!(response.token, victim_request.token());
+    assert!(matches!(
+        response.command,
+        PlayerCommand::ChooseRobbedPlayer(ChooseRobbedPlayerCommand(P2))
+    ));
+
+    let mut restored_adapter = HostDecision::default();
+    respond_as_host_seat(&session, &mut restored_adapter, victim_request, |frame| {
+        let legal: Vec<_> = (0..ACTION_COUNT)
+            .filter(|id| frame.mask[*id as usize])
+            .collect();
+        assert_eq!(
+            legal,
+            [
+                action_id(Action::Robber {
+                    hex,
+                    victim: Some(P1)
+                }),
+                action
+            ]
+        );
+        Ok(action)
+    })
+    .unwrap();
+
+    let robbery = session.submit_native(response).unwrap();
+    assert!(robbery.rejection.is_none());
+    assert!(
+        robbery
+            .transaction
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ResourceStolen { robbed_id: P2, .. }))
+    );
 }
 
 fn native_robbery(
@@ -590,7 +776,10 @@ fn winning_knight_finishes_before_the_robber_moves() {
         );
         assert_eq!(step.native_commands, 1);
         assert_eq!(step.outcome, Some(EpisodeOutcome::Win(P0)));
-        assert_eq!(step.rewards, [1.0, -1.0 / 3.0, -1.0 / 3.0, -1.0 / 3.0]);
+        let loss = -1.1 / 3.0;
+        for (actual, expected) in step.rewards.into_iter().zip([1.1, loss, loss, loss]) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
         assert!(step.next_frame.is_none());
         assert!(step.events.iter().any(|event| matches!(
             event,

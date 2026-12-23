@@ -7,7 +7,7 @@ use catan_core::gameplay::{
     primitives::player::PlayerId,
 };
 use catan_runtime::graph_policy::{
-    decision::{Action, FrameKey, GraphError, GraphFrame, GraphSession, GraphStep},
+    decision::{Action, FrameKey, GraphError, GraphFrame, GraphSession, GraphStep, SHAPING_VP},
     observation::GraphSpec,
     session::{EpisodeOutcome, SEAT_COUNT, SEED_VERSION, SessionConfig},
 };
@@ -217,6 +217,7 @@ fn describe_action(action_id: u32) -> PyResult<String> {
 
 #[pymodule]
 fn catan_py(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("SHAPING_VP", SHAPING_VP)?;
     module.add_class::<Session>()?;
     module.add_class::<batch::BatchEnv>()?;
     module.add_function(wrap_pyfunction!(describe_action, module)?)?;

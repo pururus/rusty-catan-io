@@ -1,4 +1,7 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use catan_runtime::config::{
     BotConfig, DiceConfig, FieldConfig, InitialStateConfig, LimitsConfig, LoggingConfig,
@@ -9,6 +12,8 @@ use serde::{Deserialize, Deserializer, de};
 #[derive(Debug, Deserialize)]
 pub struct RemoteMatchConfig {
     pub players: Vec<SeatConfig>,
+    #[serde(default)]
+    pub graph_policy: Option<GraphPolicyConfig>,
     #[serde(default)]
     pub domestic_trade_enabled: Option<bool>,
     #[serde(default)]
@@ -31,6 +36,22 @@ pub struct RemoteMatchConfig {
 pub enum SeatConfig {
     Remote,
     Bot(BotConfig),
+    GraphPolicy,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphPolicyConfig {
+    pub checkpoint: PathBuf,
+    pub python_path: PathBuf,
+    #[serde(default = "default_python")]
+    pub python: PathBuf,
+    #[serde(default)]
+    pub policy_seed: u64,
+}
+
+fn default_python() -> PathBuf {
+    "python3".into()
 }
 
 #[derive(Debug, Clone)]
@@ -61,13 +82,22 @@ impl<'de> Deserialize<'de> for SeatConfig {
             "lazy" => Ok(Self::Bot(BotConfig::Lazy)),
             "greedy" => Ok(Self::Bot(BotConfig::Greedy)),
             "random" => Ok(Self::Bot(BotConfig::Random)),
+            "graph_policy" => Ok(Self::GraphPolicy),
             "bot" => tagged
                 .bot
                 .map(Self::Bot)
                 .ok_or_else(|| de::Error::missing_field("bot")),
             other => Err(de::Error::unknown_variant(
                 other,
-                &["remote", "cli", "lazy", "greedy", "random", "bot"],
+                &[
+                    "remote",
+                    "cli",
+                    "lazy",
+                    "greedy",
+                    "random",
+                    "bot",
+                    "graph_policy",
+                ],
             )),
         }
     }
@@ -116,6 +146,13 @@ pub fn load_config(path: &Path) -> Result<RemoteMatchConfig, String> {
 }
 
 pub fn resolve_paths(config: &mut RemoteMatchConfig, base: &Path) {
+    if let Some(graph) = &mut config.graph_policy {
+        graph.checkpoint = base.join(&graph.checkpoint);
+        graph.python_path = base.join(&graph.python_path);
+        if graph.python.is_relative() && graph.python.components().count() > 1 {
+            graph.python = base.join(&graph.python);
+        }
+    }
     if let FieldConfig::LayoutRef { path } = &mut config.field
         && path.is_relative()
     {
@@ -154,5 +191,24 @@ mod tests {
             config.observers[0],
             RemoteObserverConfig::TuiSnapshot
         ));
+    }
+
+    #[test]
+    fn resolves_graph_policy_paths_from_the_config_directory() {
+        let mut config: RemoteMatchConfig = serde_json::from_str(
+            r#"{
+              "players": [{ "kind": "remote" }, { "kind": "graph_policy" }],
+              "graph_policy": {
+                "checkpoint": "weights.npz", "python_path": "../src", "python": "./bin/python"
+              }
+            }"#,
+        )
+        .unwrap();
+        resolve_paths(&mut config, Path::new("match/config"));
+        assert!(matches!(config.players[1], SeatConfig::GraphPolicy));
+        let graph = config.graph_policy.unwrap();
+        assert_eq!(graph.checkpoint, Path::new("match/config/weights.npz"));
+        assert_eq!(graph.python_path, Path::new("match/config/../src"));
+        assert_eq!(graph.python, Path::new("match/config/./bin/python"));
     }
 }

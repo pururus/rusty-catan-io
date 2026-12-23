@@ -2,6 +2,7 @@
 
 mod codec;
 mod graph_session;
+mod host_decision;
 mod mask;
 
 pub use codec::{
@@ -9,8 +10,9 @@ pub use codec::{
     ActionHeadRange, EDGE_COUNT, HEX_COUNT, NODE_COUNT,
 };
 pub use graph_session::{
-    DiscardDraft, FrameKey, GraphError, GraphFailure, GraphFrame, GraphSession, GraphStep,
+    DiscardDraft, FrameKey, GraphError, GraphFailure, GraphFrame, GraphSession, GraphStep, SHAPING_VP,
 };
+pub use host_decision::HostDecision;
 
 #[cfg(test)]
 pub(crate) mod tests;

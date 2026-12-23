@@ -9,11 +9,13 @@ use std::{
 use catan_core::gameplay::{game::run::RunOptions, primitives::player::PlayerId};
 use catan_remote::{
     config::{self, RemoteMatchConfig, RemoteObserverConfig, SeatConfig},
+    graph_policy::{GraphSeat, GraphWorker},
     protocol::RemoteRole,
     runtime_adapter::{RemoteCliOutputObserver, RemoteCliSeat},
 };
 use catan_runtime::{
     config::DiceConfig,
+    graph_policy::observation::remote_spec,
     host,
     persistence::PersistenceObserver,
     run_stats::RunStatsObserver,
@@ -63,23 +65,6 @@ fn run_unix_host(config: RemoteMatchConfig, socket_path: &Path) -> Result<(), St
     if config.players.is_empty() {
         return Err("config must contain at least one player".to_owned());
     }
-    if let Some(parent) = socket_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
-    }
-    if socket_path.exists() {
-        fs::remove_file(socket_path).map_err(|err| {
-            format!(
-                "failed to remove stale socket {}: {err}",
-                socket_path.display()
-            )
-        })?;
-    }
-    let listener = UnixListener::bind(socket_path)
-        .map_err(|err| format!("failed to bind {}: {err}", socket_path.display()))?;
-    log::info!("listening on unix://{}", socket_path.display());
-
-    let remote_seats = build_remote_host_seats(&config, &listener)?;
     let options = RunOptions {
         max_turns: config.limits.max_turns,
         max_invalid_actions: config.limits.max_invalid_actions,
@@ -95,6 +80,39 @@ fn run_unix_host(config: RemoteMatchConfig, socket_path: &Path) -> Result<(), St
     match &config.dice {
         DiceConfig::Random => {}
     }
+
+    let has_graph_seats = config
+        .players
+        .iter()
+        .any(|seat| matches!(seat, SeatConfig::GraphPolicy));
+    let graph_worker = match (has_graph_seats, &config.graph_policy) {
+        (true, Some(graph)) => {
+            let spec = remote_spec(
+                &engine,
+                config.limits.max_turns,
+                config.limits.max_invalid_actions,
+            )
+            .map_err(|error| format!("GraphPolicy startup failed: {error}"))?;
+            Some(Rc::new(RefCell::new(GraphWorker::start(graph, &spec)?)))
+        }
+        (true, None) => {
+            return Err("GraphPolicy seats require a graph_policy config section".into());
+        }
+        (false, Some(_)) => {
+            return Err("graph_policy config requires at least one GraphPolicy seat".into());
+        }
+        (false, None) => None,
+    };
+
+    if let Some(parent) = socket_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+    }
+    let listener = UnixListener::bind(socket_path)
+        .map_err(|err| format!("failed to bind {}: {err}", socket_path.display()))?;
+    log::info!("listening on unix://{}", socket_path.display());
+
+    let remote_seats = build_remote_host_seats(&config, &listener, graph_worker.as_ref())?;
 
     let mut game_host = SyncGameHost::from_engine(engine, remote_seats.host_seats);
     let mut stats_observer = RunStatsObserver::new();
@@ -123,12 +141,16 @@ fn run_unix_host(config: RemoteMatchConfig, socket_path: &Path) -> Result<(), St
         observer.borrow_mut().send_summary(&summary);
     }
     log::info!("match result: {result:?}");
+    if let Some(reason) = game_host.seat_failure() {
+        return Err(reason.to_owned());
+    }
     Ok(())
 }
 
 fn build_remote_host_seats(
     config: &RemoteMatchConfig,
     listener: &UnixListener,
+    graph_worker: Option<&Rc<RefCell<GraphWorker>>>,
 ) -> Result<BuiltRemoteSeats, String> {
     let mut host_seats: Vec<Box<dyn Seat>> = Vec::new();
     let mut summary_targets = Vec::new();
@@ -136,6 +158,10 @@ fn build_remote_host_seats(
         let player_id = PlayerId::try_from(index).map_err(|err| err.to_string())?;
         match player {
             SeatConfig::Bot(bot) => host_seats.push(host::build_bot_seat(bot, player_id)),
+            SeatConfig::GraphPolicy => {
+                let worker = graph_worker.ok_or("missing GraphPolicy worker")?;
+                host_seats.push(Box::new(GraphSeat::new(player_id, Rc::clone(worker))));
+            }
             SeatConfig::Remote => {
                 let (stream, _) = listener
                     .accept()

@@ -46,7 +46,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$(dirname "$SOCKET")"
-rm -f "$SOCKET"
+if [[ -e "$SOCKET" || -L "$SOCKET" ]]; then
+  echo "socket path already exists, choose a fresh --socket path: $SOCKET" >&2
+  exit 1
+fi
 
 CARGO_BUILD_ARGS=(build -p catan-remote --bin catan-remote)
 TARGET_PROFILE="debug"
@@ -105,7 +108,8 @@ RUST_LOG="$LOG_FILTER" "$BIN" \
   host --config "$CONFIG" --listen "unix://$SOCKET" &
 HOST_PID=$!
 
-for _ in {1..100}; do
+# A GraphPolicy host validates its checkpoint and warms up CPU inference before listening.
+for _ in {1..1200}; do
   [[ -S "$SOCKET" ]] && break
   if ! kill -0 "$HOST_PID" >/dev/null 2>&1; then
     wait "$HOST_PID"

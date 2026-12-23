@@ -18,7 +18,7 @@ use catan_runtime::sync_host::{
 
 use crate::{
     frame::{NonblockingFrameReader, read_frame, write_frame},
-    protocol::{ClientMessage, HostMessage, LegalDecisionOptions, RemoteRole},
+    protocol::{ClientMessage, HostMessage, LegalDecisionOptions, RemoteLogLevel, RemoteRole},
 };
 
 pub struct RemoteCliSeat {
@@ -105,12 +105,7 @@ impl Seat for RemoteCliSeat {
                     level,
                     target,
                     message,
-                }) => {
-                    let level = log::Level::from(level);
-                    for line in message.lines().filter(|line| !line.trim().is_empty()) {
-                        log::log!(target: &target, level, "{line}");
-                    }
-                }
+                }) => forward_client_log(level, &target, &message),
                 Ok(other) => {
                     log::warn!(target: "catan_runtime::remote_seat", "unexpected CLI frame: {other:?}");
                     return;
@@ -207,12 +202,7 @@ impl RemoteCliOutputObserver {
                     level,
                     target,
                     message,
-                } => {
-                    let level = log::Level::from(level);
-                    for line in message.lines().filter(|line| !line.trim().is_empty()) {
-                        log::log!(target: &target, level, "{line}");
-                    }
-                }
+                } => forward_client_log(level, &target, &message),
                 ClientMessage::Error { message } => {
                     log::warn!(target: "catan_runtime::remote_seat", "remote observer error: {message}");
                 }
@@ -316,12 +306,30 @@ fn observer_model(role: &RemoteRole, factory: &ContextFactory<'_>) -> GameProjec
 }
 
 fn expect_ready(stream: &mut UnixStream) -> io::Result<()> {
-    match read_frame::<ClientMessage>(stream)? {
-        ClientMessage::Ready => Ok(()),
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("expected ready, got {other:?}"),
-        )),
+    loop {
+        match read_frame::<ClientMessage>(stream)? {
+            ClientMessage::Ready => return Ok(()),
+            ClientMessage::Log {
+                level,
+                target,
+                message,
+            } => {
+                forward_client_log(level, &target, &message);
+            }
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("expected ready, got {other:?}"),
+                ));
+            }
+        }
+    }
+}
+
+fn forward_client_log(level: RemoteLogLevel, target: &str, message: &str) {
+    let level = log::Level::from(level);
+    for line in message.lines().filter(|line| !line.trim().is_empty()) {
+        log::log!(target: target, level, "{line}");
     }
 }
 
@@ -347,7 +355,7 @@ mod tests {
     const P1: PlayerId = PlayerId::new(1);
 
     #[test]
-    fn remote_cli_seat_queues_submit_command_from_child() {
+    fn remote_cli_seat_accepts_logs_before_ready_and_queues_submit_command() {
         let (host_stream, mut child_stream) = UnixStream::pair().unwrap();
         let child = std::thread::spawn(move || {
             assert!(matches!(
@@ -356,6 +364,15 @@ mod tests {
                     role: RemoteRole::Player { player_id: P0 }
                 }
             ));
+            write_frame(
+                &mut child_stream,
+                &ClientMessage::Log {
+                    level: RemoteLogLevel::Trace,
+                    target: "catan_remote::tui_adapter".to_owned(),
+                    message: "TUI initialization".to_owned(),
+                },
+            )
+            .unwrap();
             write_frame(&mut child_stream, &ClientMessage::Ready).unwrap();
             let HostMessage::Output { output, .. } =
                 read_frame::<HostMessage>(&mut child_stream).unwrap()
@@ -407,6 +424,8 @@ mod tests {
                 output: &output,
                 view,
                 dev_card_used_this_turn: false,
+                turn_owner: P0,
+                turn_number: 0,
             },
             &mut commands,
         );
@@ -461,6 +480,8 @@ mod tests {
                 output: &output,
                 view,
                 dev_card_used_this_turn: false,
+                turn_owner: P0,
+                turn_number: 0,
             },
             &mut commands,
         );

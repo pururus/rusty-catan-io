@@ -3,6 +3,7 @@
 use catan_core::gameplay::{
     game::{
         decision::DecisionKind,
+        engine::GameEngine,
         view::{
             PlayerDecisionContext, PublicBankDevCards, PublicBankResources, PublicPlayerResources,
         },
@@ -19,6 +20,7 @@ use crate::catanatron::{RESOURCES, Topology, resource_id};
 use super::decision::{
     ACTION_HEADS, ActionHeadRange, DiscardDraft, EDGE_COUNT, GraphError, HEX_COUNT, NODE_COUNT,
 };
+use super::session::{SEAT_COUNT, SEED_VERSION};
 
 pub const OBSERVATION_VERSION: u32 = 1;
 pub const TOPOLOGY_VERSION: u32 = 1;
@@ -57,6 +59,53 @@ pub struct GraphSpec {
     pub topology: GraphTopology,
     pub feature_sizes: [usize; 4],
     pub action_heads: [ActionHeadRange; ACTION_HEADS.len()],
+}
+
+#[derive(Serialize)]
+struct RemoteSpec {
+    #[serde(flatten)]
+    graph: GraphSpec,
+    rules_version: u32,
+    seed_version: u32,
+    seat_count: usize,
+    visibility: &'static str,
+    domestic_trade_enabled: bool,
+    max_turns: Option<u64>,
+    max_invalid_actions: Option<u64>,
+}
+
+/// Validates the actual host's board and rules before reporting its checkpoint profile.
+pub fn remote_spec(
+    engine: &GameEngine,
+    max_turns: Option<u64>,
+    max_invalid_actions: Option<u64>,
+) -> Result<impl Serialize, String> {
+    let table = engine.table();
+    let board = &table.board;
+    if engine.domestic_trade_enabled() {
+        return Err("GraphPolicy v1 requires domestic_trade_enabled=false".into());
+    }
+    let topology = Topology::base();
+    if table.players.count() != SEAT_COUNT
+        || board.n_players != SEAT_COUNT
+        || board.arrangement.len() != HEX_COUNT
+        || board
+            .arrangement
+            .hex_enum_iter()
+            .any(|(hex, tile)| topology.tile_id(hex).is_err() || matches!(tile, Tile::River { .. }))
+    {
+        return Err("GraphPolicy v1 requires the four-player base board".into());
+    }
+    Ok(RemoteSpec {
+        graph: GraphSpec::from_topology(&topology).map_err(|error| format!("{error:?}"))?,
+        rules_version: 1,
+        seed_version: SEED_VERSION,
+        seat_count: SEAT_COUNT,
+        visibility: "human",
+        domestic_trade_enabled: engine.domestic_trade_enabled(),
+        max_turns,
+        max_invalid_actions,
+    })
 }
 
 impl GraphSpec {
